@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.2
+- Documentation only: shorter README (how to use it), with an annotated echo example. The firmware is the same as 1.4.1.
+- Fixed in the README: the pin map shows GP26 (A20-A22) and GP27 (/ROMSEL), in use since 1.4.0.
+- Always put a NOP after STOP: on the MC1 the byte after it may be executed.
+- Added: LICENSE (MIT).
+
 ## 1.4.1
 - GP28 drives A15 (cart pin 40, was GND): the bank $70 dump reads the whole 64 KB.
 - Fixed: the dump loop's 16-bit row counter would have wrapped at $FFF0.

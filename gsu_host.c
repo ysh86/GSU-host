@@ -83,7 +83,7 @@
 
 // TDRE uses the TinyUSB CDC write FIFO. Set to 0 to report TDRE = "USB
 // connected" using only the stdio API.
-#define GSU_HOST_VERSION "1.4.1"
+#define GSU_HOST_VERSION "1.4.2"
 
 #ifndef USE_TUD_TX_STATUS
 #define USE_TUD_TX_STATUS  1
@@ -114,8 +114,8 @@
 // "m 0|1"), applied when the loader is loaded ("l") and, if changed, at "g". Defaults:
 // 10.7 MHz, standard multiplier. 21.4 MHz runs away on the MC1 in longer programs
 // (README); MS0 is for the 10.7 MHz clock only (docs) and measured to speed up
-// UMULT/FMULT/LMULT by 3-4 cycles on the GSU-1A, no effect on the MC1 (README
-// "Multiplier speed"; the GSU-2 is assumed like the GSU-1A, not measured).
+// UMULT/FMULT/LMULT by 3-4 cycles on the GSU-1A, no effect on the MC1 (the
+// GSU-2 is assumed like the GSU-1A, not measured).
 static bool opt_clk21 = false;           // c 1: CLSR = 1 (21.4 MHz)
 static bool opt_ms0 = false;             // m 1: CFGR bit 5 (multiplier high speed)
 static bool applied_valid = false;       // CFGR/CLSR written at least once (by "l")
