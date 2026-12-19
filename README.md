@@ -1,97 +1,49 @@
 # GSU-host v1.4.1
 
 Pico (RP2040) firmware that drives a real Super FX cartridge as a
-stand-alone processor.
+stand-alone processor. The Pico plays the S-CPU: it loads a program into the
+cart RAM, starts the GSU and serves its system calls (exit, read, write, fstat)
+over USB serial. The sister project for the SA-1 is
+[SA-1-host](https://github.com/ysh86/SA-1-host).
 
-Status: confirmed on a real GSU-1 cart (board 1CA6B-01) and on a MARIO chip
-(MC1) cart (board 1C0N); the diagnostic build also passes everything on a
-GSU-2 cart. The MC1 differs; see the MC1 section.
+**Status:** runs on a GSU-1 cart (board 1CA6B-01) and on a MARIO chip (MC1) cart
+(1C0N). On a GSU-2 cart (1CB5B-01) the diagnostic build passes; the monitor has
+not been run there. `CHANGELOG.md` lists the changes per version.
 
-- Diagnostic build (`-DGSU_DIAG=1`): bus reads and writes, SFR flag bits,
-  R0-R13 and the latched-write rule, cache write/readback, start (GO via the
-  R15 high byte), STOP with R15 = STOP + 2, and resume by rewriting R15, at
-  CFGR/CLSR = 80/01 (21 MHz) and 00/00. All checks pass.
-- Echo demo: each typed character returns +1, so the fstat, read and write
-  syscalls work end to end over USB serial (earlier as a cache-resident build,
-  now sent through the loader).
-- Measurement build (`-DGSU_MEASURE=1`): see "Measuring throughput" for the
-  numbers (about 12.4 us and 80,900 syscalls/s).
-- RAM loader: the user loaded a binary build of the echo program through it
-  and it ran (`Hello,world` came back as `Ifmmp-xpsme`). This confirms the
-  loader's hand-assembled code, STB to cart RAM, LJMP to bank $70 and the
-  loaded program's syscalls. On the MC1 this worked through a two-stage boot
-  (stage 1 in the cache, loader from cart RAM); the cache-resident echo demo
-  (32 bytes) does not work on the MC1. Every chip now uses that two-stage
-  boot (see "RAM loader"); it now also runs on the GSU-1 (VCR=04).
-- Debug monitor: the start-up monitor with `l`, `i`, `c` and `m` works on the
-  GSU-1 (VCR=04) and the MC1. The exit syscall, `r`, `g`, `t` and `l` after an
-  exit work on both; `d` (RAM window read through A10-A14 on GP21-GP25) works on
-  the GSU-1 (the dump shows the loader at $0000-$004F). The GSU-2 has not been
-  run with the monitor yet (see "Verification status").
-- The programs were also checked on a small simulator, which checks logic and
-  branch offsets, not hardware.
-
-VCR reads 04 on the GSU-1 cart and 01 on the MC1 cart. Documented values are 1 (MC1) and 4 (GSU-2); a
-GSU-1 is not listed there, and web reports give 01 or 04 for it.
-
-Measurements and notes on the code cache and the GSU-1 / MC1 differences (in
-Japanese): `docs/cache-and-chip-notes.ja.md`.
+**Licence.** MIT (`LICENSE`).
 
 ## Build
 
     export PICO_SDK_PATH=/path/to/pico-sdk
     mkdir build && cd build && cmake .. && make
     # copy gsu_host.uf2 to the Pico in BOOTSEL mode
-    # hang watchdog (prints TIMEOUT every 500 ms while the GSU runs; off by default): -DGSU_WATCHDOG_MS=500
-    # clock and multiplier speed are set at run time in the monitor: c 0|1, m 0|1 (see "Monitor")
+
+Options, for example `cmake -DCMAKE_C_FLAGS=-DGSU_DIAG=1 ..`:
+
+| Option | Effect |
+|--------|--------|
+| `-DGSU_DIAG=1` | diagnostic build (see "Diagnostics"); use it first on new wiring |
+| `-DGSU_MEASURE=1` | times the bus and 1000000 nop system calls (`-DMEASURE_COUNT=n`), prints the result and halts |
+| `-DGSU_WATCHDOG_MS=500` | prints `TIMEOUT` every 500 ms while the GSU runs (off by default: the text would end up in the program's output) |
+
+The clock and the multiplier speed are set at run time (`c`, `m`, see "Monitor").
 
 ## MARIO chip (MC1, VCR=01)
 
-Tested on a Japanese Star Fox cart (MC1, board 1C0N) with SYSTEM CLK supplied by
-an external oscillator and /ROMSEL tied high. Results of the diagnostic build on this cart:
+The firmware detects the MC1 from VCR=01. Programs for it must follow these rules:
 
-- Bus, registers, latched writes, cache readback, start/STOP/resume from line 0
-  all pass, at CLSR=00 and CLSR=01.
-- The clock check ([5]) measured a slow/fast time ratio of 2.00 (24,426 us vs
-  12,211 us for 65535 iterations), so CLSR=01 gives the 21 MHz mode on this
-  chip, despite forum reports that the MC1 does not support it.
-- After STOP, SFR reads 8000 (IRQ flag still set); the GSU-1 read 0000 at the
-  same point. The firmware clears it by reading SFR high.
-- **Host-written cache code is only used inside the block that ran last** (diag
-  [7] confirmed it: the same block-0 program failed right after a run that ended
-  in block 1 and passed on the next try). Entering another block, by start, branch or
-  falling through, reads ROM instead. See `docs/cache-and-chip-notes.ja.md`. Observed first as: code in line 0 ($00-$0F) works,
-  other lines do not. Programs in
-  line 1 or 31, and any run that started after writing two lines, executed
-  other bytes (ROM data) at the first fetch ([6] tests FAIL). The echo demo
-  (32 bytes, two lines) echoed the first character, then ran off into ROM and
-  ended in `BAD OP FF R15=0039` at both 21 and 10.7 MHz. The cause is not
-  understood: resuming at $12 inside a host-written line 1 did execute the
-  host's bytes.
+- **Use 10.7 MHz** (`c 0`, the default). At 21.4 MHz longer programs run away.
+- **Put at least two instructions between a RAM write (STB, STW) and STOP.** With
+  none or one the chip hangs.
+- **Do not write R14.** A program that did ran old code after its first system
+  call. Use R12, R13 or RAM.
+- **Avoid loops that mix multiplies with other instructions.** Some of them hang
+  the chip (16 x `MULT ; NOP`, for example); runs of identical multiplies are fine.
+- Code that the host writes into the cache only works inside the 16-byte block
+  that ran last. The loader takes care of this: programs run from cart RAM.
 
-- **Do not write R14 in programs for the MC1.** A Mandelbrot-style program (146
-  bytes, loaded at `$0200`) that used R14 for an intermediate value ran
-  correctly on the GSU-1, but on the MC1 it went wrong after the first
-  syscall: it ran code of the program loaded before it (the echo program) and
-  ended in `EXIT` or `BAD OP` at addresses that belong to that program. Keeping the
-  intermediate value in RAM (STW / LDW) instead of R14 made it run correctly on
-  the MC1, at a small cost in speed. R14 is the ROM address pointer, which
-  the documentation says is used for ROM access (a write to R14 starts a ROM
-  read); the program touches no ROM, so the effect is unexplained. It may be
-  another face of the MC1's cache behaviour above. `[VERIFY]` Programs that
-  must run on both chips should leave R14 alone (R12/R13 and RAM are free).
-
-**Use 10.7 MHz on the MC1.** At 21 MHz the echo loader build ran away (no
-STOP ever reached; a `-DGSU_WATCHDOG_MS=500` build printed `TIMEOUT: GSU still running, SFR=0020`), although the short
-diagnostic tests and the clock check pass at 21 MHz. The cause is not known; the
-MC1's rated clock is 10.7 MHz.
-
-Use the default 10.7 MHz clock on the MC1 (monitor `c 0`; the firmware detects the MC1 from VCR=01, which makes `d` read through bank $70). The
-loader itself is the same on every chip: because the MC1 only runs host-written
-code from one cache block, the loader runs from cart RAM (see "RAM loader").
-Confirmed on the MC1 at 10.7 MHz: loading the echo binary works (`Hello,world`
-came back as `Ifmmp-xpsme`), so the loader, LJMP to cart RAM, and execution
-from RAM with the normal cache fill all work there.
+The 1C0N board also needs an external clock, see "Wiring". The GSU-1 has none of
+these limits.
 
 ## Wiring (5 V cart <-> 3.3 V Pico: level shifters required)
 
@@ -99,7 +51,7 @@ Pin numbers are the 62-pin SNES cartridge connector, from the SNESdev wiki
 (link in Sources). Directions there are read from a diagram, so treat them as
 approximate. Every connector pin is accounted for below.
 
-**Boards and chips** (from the user's inspection of three carts)
+**Boards and chips** (three inspected carts)
 
 | Cart | PCB | Chip | External clock | A23 (pin 48) | /ROMSEL (pin 49) |
 |------|-----|------|----------------|--------------|------------------|
@@ -159,11 +111,11 @@ the tables below.
 11 A6         in  GP6   | 42 A17        in  L
 12 A5         in  GP5   | 43 A18        in  L
 13 A4         in  GP4   | 44 A19        in  L
-14 A3         in  GP3   | 45 A20        in  L
-15 A2         in  GP2   | 46 A21        in  L
-16 A1         in  GP1   | 47 A22        in  L
-17 A0         in  GP0   | 48 A23        in  L   
-18 /IRQ       out open  | 49 /ROMSEL    in  H
+14 A3         in  GP3   | 45 A20        in  GP26
+15 A2         in  GP2   | 46 A21        in  GP26
+16 A1         in  GP1   | 47 A22        in  GP26
+17 A0         in  GP0   | 48 A23        in  L
+18 /IRQ       out open  | 49 /ROMSEL    in  GP27
 19 D0         bi  GP10  | 50 D4         bi  GP14
 20 D1         bi  GP11  | 51 D5         bi  GP15
 21 D2         bi  GP12  | 52 D6         bi  GP16
@@ -182,7 +134,7 @@ the tables below.
 | role | meaning |
 |------|---------|
 | GPn  | driven by Pico GPIO n, through a level shifter |
-| H, L | hard-wired high / low |
+| L    | hard-wired low |
 | open | leave open (not needed, or not connected on the inspected carts) |
 | open* | one of the 16 expansion-terminal pins: unused and unconnected (SYSTEM CLK on 1C0N excepted), leave open |
 | +5V, GND | power |
@@ -273,8 +225,7 @@ cache, presets R1, R2, R4, R8, and starts it. Stage 1 reads the first
 `sizeof loader_prog` (80) read syscalls, which the firmware serves from its own
 copy of the loader, stores them in cart RAM at $0000-$004F with STB and
 LJMPs to $70:0000. The 65-byte loader then runs from RAM (the cache fills from
-RAM on misses). It is no longer run from the cache on the GSU-1; one path is
-used everywhere. Send, little endian, after `READY`:
+RAM on misses). Send, little endian, after `READY`:
 
 | Bytes   | Meaning |
 |---------|---------|
@@ -302,8 +253,7 @@ the same syscalls through STOP. Notes:
   addresses are independent, so data can sit below the code.
 - On the MC1, `l` after a program has run (from the monitor after an exit) does
   not run stage 1 again: the MC1 keeps the cache window and cache lines of the
-  program that ran and ignores host writes to them (an experiment showed stage 1
-  could not be started: the fetch at $0000 returned 00 = STOP). The firmware starts the
+  program that ran and ignores host writes to them. The firmware starts the
   loader that is still in RAM at $0000 directly, with PBR=$70. This only works
   if the program left $0000-$004F alone; otherwise reset the board. The GSU-1 and
   GSU-2 run stage 1 again every time.
@@ -312,10 +262,7 @@ the same syscalls through STOP. Notes:
   over $0000-$004F overwrites the running loader.
 - Length is limited by the cart's RAM size (commonly 32 KB or 64 KB), and
   the loader does not check it.
-- Speed is set by the syscall round trip. A read syscall costs 5 bus reads and
-  4 bus writes (the NOP syscall's 5 + 2, plus the 2 writes that load R0), about
-  16 us, so roughly 60 KB/s. This is calculated from the measured bus times;
-  the loader's speed has not been timed (see "Optimization ideas").
+- Speed: roughly 60 KB/s (calculated from the measured bus times).
 - The loader assumes RAMBR = 0 (bank $70) after reset and that SCMR gives
   the GSU the RAM (RAN/RON), which the firmware sets.
 
@@ -338,6 +285,10 @@ counterpart.
 An unknown number prints `BAD OP xx R15=xxxx` and enters the monitor (`r` shows
 the registers; `g` and `t` are refused, `l` loads a program).
 
+Always put a NOP (`$01`) after STOP: it is a dummy that resume normally skips, but
+it may be executed (see "STOP behaviour"). One system call takes about 12 us (nop)
+to 16 us (read).
+
 The status bits follow the low two bits of a 6850 ACIA status register.
 Bits 7..2 are returned as 0. TDRE is "USB connected and the CDC write FIFO
 has room" (set USE_TUD_TX_STATUS to 0 to use "USB connected" only).
@@ -359,8 +310,8 @@ is text again: a PC app has to treat the `EXIT` line as the end of the binary
 stream (it cannot be told apart from program data, so for programs that use
 exit, send a marker of your own just before it if you need to be sure).
 Numbers are hex. `d` prints 16 bytes per row, rows aligned to 16, and leaves
-blank the bytes outside the requested range. RAM is 0000-1FFF; an `eaddr` past
-the end is cut off there.
+blank the bytes outside the requested range. An `eaddr` past the end of the
+readable range (see `d`) is cut off there.
 
 | Command | Action |
 |---------|--------|
@@ -375,36 +326,25 @@ the end is cut off there.
 | `c 0` / `c 1` | GSU clock 10.7 MHz (default) / 21.4 MHz; applied at the next `l`, or at `g` after an exit if it changed (CFGR/CLSR are written only when the value changed); refused while `m 1` is set |
 | `m 0` / `m 1` | multiplier standard (default) / high speed (CFGR.MS0); applied at the next `l` or `g` (same rule); refused while the clock is 21.4 MHz |
 | `i` | print the banner line again (VCR, SFR, current CLK, MODE, MS0) |
+| `?` | help |
 
 The settings are not saved: after a reset the defaults (10.7 MHz, standard
 multiplier) are back, so type `c` and `m` again before `l` if you want something
 else. A warning is printed for `c 1` on the MC1, which runs away at 21.4 MHz in
 longer programs.
-| `?` | help |
 
-The window works on the GSU-1 and GSU-2; on the MC1 it shows no RAM.
+How `d` reads the cart RAM (only while the GSU is stopped, with SCMR.RAN=0):
 
-**Bank $70 mode** (`b 1`, the default on the MC1) reads the RAM the way the S-CPU
-does in bank $70: A20, A21 and A22 High (all three cart pins 45-47, joined, driven by
-GP26), /ROMSEL Low (cart pin 49, driven by GP27), A16-A19 and A23 Low, A15 from
-GP28 (cart pin 40) and A0-A14 from GP0-GP9 and GP21-GP25, so offsets 0000-FFFF (64 KB; a
-smaller RAM is mirrored) are reachable. GP26 idles Low, GP27 High and GP28 Low (the levels the earlier hard-wiring
-had), and `d` switches them only while it reads, with SCMR.RAN=0 as for the window.
-On a board without these wires nothing changes except in bank mode, where the
-dump does not show the RAM (without GP28 only the lower 32 KB are distinct). Confirmed on the MC1: with the two wires fitted, `d` shows
-the RAM in bank $70 (after `l` the loader's bytes `A3 03 ...` are at $0000), so the MC1
-maps its RAM there with /ROMSEL low. Confirmed on the GSU-1: `b 0` and `b 1` give
-identical dumps. Beyond the RAM's size the dump shows the RAM mirrored (confirmed on the MC1).
-`[VERIFY]` the GSU-2 (not run with this mode), and the upper 32 KB (A15 on GP28, 1.4.1) on
-the GSU-1A of the Wild Trax cart, whose RAM is 64 KB.
+- **The $6000 window** (`b 0`): $6000-$7FFF in bank $00 (A13=A14=1) shows the
+  first 8 KB. It works on the GSU-1 and GSU-2; the MC1 shows no RAM there.
+- **Bank $70** (`b 1`, the default on the MC1): A20-A22 High (GP26), /ROMSEL Low
+  (GP27), A15 from GP28, so offsets 0000-FFFF (64 KB) are reachable; a smaller RAM
+  is mirrored. The three pins are switched only while `d` reads. Confirmed on the
+  MC1 and the GSU-1. On a board without these wires the dump does not show the RAM
+  (without GP28 only the lower 32 KB are distinct).
 
-Cart RAM is read through the cart's S-CPU window at $6000-$7FFF in bank $00
-(A13=A14=1, A15=0), which shows the first 8 KB of the RAM the GSU sees at
-$70:0000. The Pico drives A10-A14 on GP21-GP25 for this, and sets SCMR.RAN=0
-(RAM to the S-CPU) only while it reads, so the GSU must be stopped. Only the
-first 8 KB are reachable (A15 and above are fixed). Quick check after loading
-a program: call exit, then `d 0,4F` should show the loader's bytes
-(`A3 03 00 01 11 B0 9E A3 ...`) at the start of RAM. A minimal program for this
+Quick check after loading a program: call exit, then `d 0,4F` should show the
+loader's bytes (`A3 03 00 01 11 B0 9E A3 ...`) at the start of RAM. A minimal program for this
 is `IBT R3,#1; STOP; NOP; BRA` back (7 bytes at $0200, so every `g` returns to the
 monitor): type `l`, wait for `READY`, send `00 02 00 02 07 00 A3 01 00 01 05 FA 01`, then use `d`.
 
@@ -427,24 +367,23 @@ monitor): type `l`, wait for `READY`, send `00 02 00 02 07 00 A3 01 00 01 05 FA 
 - STOP sets SFR.GO=0 and SFR.IRQ=1 (even with IRQ masked in CFGR) and leaves
   R15 = STOP address + 2. There is no delay slot: the byte after STOP is
   prefetched but not executed, so it is a dummy and resume skips it.
+  On the MC1, R15 was seen as STOP + 1 when the STOP is at an even address, and
+  then resume may execute that byte: always put a NOP ($01) there.
 - Branches and jumps do have a delay slot: the byte after them executes
   before control moves to the target (the loader's LJMP is followed by NOP).
 - STOP does not empty the code cache. The cache is cleared by CACHE, LJMP,
   or a host write of GO=0 to SFR (which also sets CBR=0). The firmware never
   writes SFR with GO=0 after loading the program.
-- The "NOP before STOP" advice is for the MC1 (Star Fox cart): STOP can
-  hang right after a RAM write there (confirmed, see "STB-then-STOP hang
-  test"; two NOPs are enough). The loader keeps several instructions between STB and the next STOP.
-  GSU-1 (tested) and GSU-2 are not affected.
+- On the MC1 a STOP right after a RAM write can hang (see "MARIO chip"). The GSU-1
+  is not affected.
 
 ## Echo demo
 
 A 21-byte program for the loader (load and entry `$0200`): it waits until
 RDRF is set (fstat syscall), reads a byte, adds 1, and writes it back, so
 each character you type returns as character + 1. Type `l`, wait for `READY`,
-then send the stream `00 02 00 02 15 00` + the bytes below. (Confirmed earlier as a cache-resident build: typing `123`
-returns `234`.) Each byte costs three syscalls (fstat, read, write), about
-37 us, so the echo loop tops out near 27 KB/s. Bytes, `$0200`:
+then send the stream `00 02 00 02 15 00` + the bytes below. Typing `123`
+returns `234`. Bytes, `$0200`:
 `A3 1C 00 01 3E 71 09 F8 01 A3 03 00 01 D0 A3 04 00 01 05 EC 01`.
 
 ## Diagnostics (`-DGSU_DIAG=1`)
@@ -466,307 +405,33 @@ waits for a key to run again:
    the chip ignores CLSR). CLSR is write-only, so timing is the only check.
 6. Cache line tests: small programs run from line 1 only, from line 31, across
    the line 0/1 boundary, and with a STOP at the start of a line followed by a
-   resume mid-line. Added after the MC1 echo demo found line 1 overwritten with
-   ROM code.
-7. Last-block test (the MC1 behaviour, see its section).
-8. Cart RAM window ($6000-$7FFF, A10-A14). 8.1 (informational) reads four
-   addresses in each 1 KB block with the data lines pre-driven to 00 and to FF;
-   a `*` means the value follows the pre-driven level (floating bus). A stable
-   00/00 does not prove the cart answers; a pulled-low bus looks the same.
-   8.2 a GSU program stores a byte into RAM and the window must show it.
-   8.3 writes a different byte into each block through the window and reads it
-   back (aliased blocks point at a stuck or swapped A10-A12 wire). 8.4 the host
-   writes a byte through the window and the GSU loads it (LDB) into R0: shows
-   whether window writes reach RAM even if window reads do not. 8.5 reads the
-   byte 8.2 stored with SCMR = 00, 08, 10 and 18, in case the S-CPU needs another
-   ownership setting. Finally checks that the registers still work. All pass on
-   the GSU-1 and GSU-2 (8.1-8.3 of the first version); the MC1 (board 1C0N)
-   fails 8.2-8.4 and 8.5 shows only 00 (see "Verification status").
+   resume mid-line. The MC1 fails most of these.
+7. Last-block test (the MC1's cache behaviour, see "MARIO chip").
+8. Cart RAM window ($6000-$7FFF, A10-A14): what the GSU stores must be readable
+   through the window, what the host writes must read back and reach the GSU. In 8.1
+   a `*` marks a floating bus. Aliased blocks in 8.3 point at a stuck or swapped
+   A10-A12 wire. The GSU-1 and GSU-2 pass; the MC1 fails 8.2-8.5 because its RAM is
+   not in this window.
 
 Reading the result: step 2 failing points at the bus (level shifter direction,
 data lines, /WR timing); step 2 passing but step 4 failing points at GO not
 starting, the cart clock or the A10-A14 levels; step 4 passing only with
 CFGR/CLSR = 0 points at the clock configuration.
 
-## Measuring throughput (`-DGSU_MEASURE=1`)
+## Multiplier speed
 
-Build with the macro, for example `cmake -DCMAKE_C_FLAGS=-DGSU_MEASURE=1 ..`.
-It takes precedence over the loader. Open the USB serial port;
-the firmware prints two lines and then halts:
+Cycles per instruction from the cache, measured on the GSU-1A in runs of identical
+instructions (ALT1 included):
 
-    MEASURE bus: read=... ns, write=... ns (sys clock ... Hz, BUS_DELAY_CYCLES=...)
-    MEASURE syscalls: n=1000000 total=... us avg=... ns rate=... /s polls_x100=...
+| Clock | MS0 | MULT | UMULT | FMULT | LMULT |
+|-------|-----|------|-------|-------|-------|
+| 10.7 MHz (`c 0`) | 0 (`m 0`) | 1 | 3 | 8 | 9 |
+| 10.7 MHz (`c 0`) | 1 (`m 1`) | 1 | 2 | 4 | 5 |
+| 21.4 MHz (`c 1`) | 0 | 1 | 3 | 8 | 9 |
 
-- `bus` times 10000 raw register reads (SFR) and writes (R13, unused) before
-  the GSU starts. Compare with your expectation (about 1.5 us per access at
-  125 MHz with `BUS_DELAY_CYCLES` 64).
-- `syscalls` times `MEASURE_COUNT` (default 1000000, override with
-  `-DMEASURE_COUNT=...`) NOP syscalls issued by the GSU in a loop, with no USB
-  data traffic, so it is the bus + polling cost per syscall. Syscalls per second
-  is also the bytes per second the loader can reach.
-- `polls_x100` is the average number of SFR polls per syscall, times 100.
-  100 means the GSU had already stopped at the first poll; larger means the
-  host waited for it.
-- Measured on the GSU-1 cart (125 MHz, `BUS_DELAY_CYCLES` 64, 21 MHz GSU; not
-  measured on the MC1):
-
-      MEASURE bus: read=1686 ns, write=1712 ns
-      MEASURE syscalls: n=1000000 total=12368118 us avg=12368 ns rate=80853 /s polls_x100=100
-
-  A syscall is 7 bus accesses: 3 reads to see the stop and get the op (SFR low
-  poll, SFR high, R3), then 2 reads and 2 writes to resume (R15 get and set).
-  That is 5 x 1686 + 2 x 1712 = 11.85 us; the other ~0.5 us is loop overhead.
-  The GSU's own execution time is negligible, so the rate is set by the host's
-  bus speed. `polls_x100=100` means one SFR poll per syscall: the GSU had
-  already stopped by the first poll. A write syscall adds one bus read (R0),
-  about 14 us, roughly 71 KB/s; a read syscall adds the two writes to R0,
-  about 16 us, roughly 63 KB/s (calculated, not measured).
-- To go faster, lower `BUS_DELAY_CYCLES` (about 200 of the ~210 cycles per
-  access are the three delays) and re-run the diagnostic build to find the
-  smallest value that still passes. Not tried yet (see "Optimization ideas").
-- The run is silent between the two lines on purpose: printing during the
-  loop would pollute the timing.
-- Cross-check with a logic analyzer on /RD and /WR if you have one.
-
-## STB-then-STOP hang test
-
-The test program (load address and entry `$0200`, writes to `$0400`; works on
-both chips, since `$0200` is above the stage-1 area) runs six phases. Each prints
-an uppercase letter, runs 10000 "RAM write, then STOP" iterations (the STOP is
-the nop syscall), and prints the lowercase letter (type `c 0` on the MC1, the default):
-
-| phase | code before STOP |
-|-------|------------------|
-| A | `STB (R5)` directly followed by STOP |
-| B | `STW (R5)` directly followed by STOP |
-| C | `STB (R5)`, one NOP, STOP |
-| G | `STB (R5)`, two NOPs, STOP |
-| H | `STB (R5)`, three NOPs, STOP |
-| D | `STB (R5)`, four NOPs, STOP |
-
-Expected output when nothing hangs: `AaBbCcGgHhDdEND`, then the GSU waits for a key.
-If a phase hangs, its lowercase letter is missing and the output stops (a build
-with `-DGSU_WATCHDOG_MS=500` also prints `TIMEOUT: GSU still running, SFR=0020`
-lines); reset the Pico to recover. The first
-phase that does not finish shows which pattern is affected (A/B alone means
-"immediately after the write"; C too means one instruction is not enough).
-
-Result: on the GSU-1 (VCR=04, 21.4 MHz) phases A-D finish, so STB-then-STOP
-does not hang there (G and H were added later and not run on it). On the MC1
-(VCR=01, 10.7 MHz) A, B and C hang (`TIMEOUT ... SFR=0022`, GO still set, the
-lowercase letter is missing), while G, H and D finish (G and H run twice each).
-So on the MC1 both STB and STW hang when STOP follows directly or after one
-NOP; two or more instructions in between are enough. The loader and stage 1
-keep five instructions between STB and STOP, so they are safe.
-
-## Multiplier speed (CFGR.MS0)
-
-CFGR bit 5 (MS0) is a high-speed multiply mode that must stay 0 at 21 MHz.
-The monitor's `m 1` sets it (it is refused while the clock is 21.4 MHz, and `c 1`
-is refused while MS0 is set); `i` then shows ` MS0=1` in the banner. The
-diagnostic build always uses CFGR=80.
-
-Method: one small program per instruction (load and entry `$0200`): `CACHE`,
-then a `LOOP` over 32 identical operations (56470 iterations) from the cache, then
-EXIT and a jump back to the start. `l`, send the file, then `t` prints the time of
-a full run (`GSU run`). Variants: `N` (32 NOPs, baseline), `M` MULT, `U` UMULT
-(ALT1 + MULT), `F` FMULT, `L` LMULT (ALT1 + FMULT). Cycles per operation =
-(T_X - T_N) / (56470 x 32) x clock + 1; the `U` and `L` rows include the prefix
-byte. The clock comes from the NOP baseline (1 cycle each): 10.708 MHz and
-21.415 MHz on the GSU-1A cart.
-
-**Start every program with `CACHE` ($02).** The loader's final LJMP leaves
-CBR=$0040 (the address it jumps from, not the target), so the cache window is
-$0040-$023F and a program at $0200 gets only its first 64 bytes cached. `CACHE`
-as the first instruction sets CBR = R15 & $FFF0 = $0200 and the window becomes
-$0200-$03FF (512 bytes). Measured with N NOPs in a LOOP, GSU-1A and MC1: without
-`CACHE` the cost per instruction is 1.00 / 1.55 / 2.26 / 2.62 cycles for N = 32 / 64 /
-128 / 256 (about 48 loop bytes cached, the rest at about 3 cycles per byte); with
-`CACHE` it is 1.00 for all of them.
-
-Results (GSU-1A, 1CA6B-01, VCR=04, from the cache):
-
-| Clock | MS0 | MULT | UMULT (ALT1+) | FMULT | LMULT (ALT1+) |
-|-------|-----|------|---------------|-------|---------------|
-| 10.7 MHz | 0 | 1 | 3 | 8 | 9 |
-| 10.7 MHz | 1 | 1 | 2 | 4 | 5 |
-| 21.4 MHz | 0 | 1 | 3 | 8 | 9 |
-
-The same in time:
-
-| Clock, MS0 | MULT | UMULT | FMULT | LMULT |
-|------------|------|-------|-------|-------|
-| 10.7 MHz, 0 | 93 ns | 280 ns | 747 ns | 840 ns |
-| 10.7 MHz, 1 | 93 ns | 187 ns | 374 ns | 467 ns |
-| 21.4 MHz, 0 | 47 ns | 140 ns | 374 ns | 420 ns |
-
-Documented cycle counts (instruction pages on sneslab.net, cache speed):
-MULT 1 or 2, UMULT 2 or 3, FMULT 4 or 8, LMULT 5 or 9 (ROM/RAM speed adds 2-3 or
-more). UMULT, FMULT and LMULT match them: MS0=0 gives the larger value, MS0=1 the
-smaller one. MULT matches too, with one detail: in a run of identical MULTs it
-costs 1.03 cycles at MS0=0 (1.00 at MS0=1), but an isolated MULT (MULT ; NOP, 16
-times) costs 2 cycles at MS0=0 and 1 at MS0=1, at 10.7 and at 21.4 MHz. So the
-second cycle of a standard-speed MULT overlaps with a MULT that follows it, and
-the table's MULT 1 is the cost inside a run. The UMULT/FMULT/LMULT rows were also
-measured in runs; isolated costs were not measured. `[VERIFY]`
-
-Findings.
-
-1. **MS0=1 works on the GSU-1A at 10.7 MHz:** UMULT, FMULT and LMULT take 1, 4
-   and 4 cycles less (FMULT 747 ns -> 374 ns); MULT (8 x 8) does not change.
-2. **The multiplier scales with the clock from the cache.** At 21.4 MHz with
-   MS0=0 the cycle counts are the same as at 10.7 MHz, so every multiply takes
-   half the time; FMULT (374 ns) equals 10.7 MHz with MS0=1, and the others are
-   faster. MS0 must stay 0 at 21.4 MHz, so on the GSU-1/GSU-2 use `c 1` for
-   everything; `m 1` only helps when you stay at 10.7 MHz.
-3. An earlier benchmark started without `CACHE`, so its multiply loops ran
-   outside the cache window (ROM/RAM speed): GSU-1A 10.7 MHz MS0=0 gave 3.35 / 9.27 /
-   11.28 / 14.29 cycles and MS0=1 3.25 / 6.25 / 7.24 / 10.24, 21.4 MHz 5.54 / 11.53 /
-   12.53 / 17.55 (so "multiplies gain only 8-15 % at 21.4 MHz" was a result of
-   that, not of the multiplier). On the MC1 the same benchmark gave 3.33 / 9.22 /
-   11.21 / 14.20 with MS0 0 and 1 alike, so the MC1 seems to ignore MS0. `[VERIFY]`
-   with the cached programs, which were not run for the multiplies on the MC1.
-4. **MC1, from the cache** (10.7 MHz, runs of identical instructions): MULT 1.03,
-   UMULT 3.00, LMULT 9.00 cycles, the same with MS0 0 and 1, so the MC1 ignores
-   MS0 (confirmed with the cached programs). FMULT is 8.00 cycles with a nonzero
-   operand (`FROM R1 ; FMULT`) but 4.78 in a run where R0, its source, has become
-   0: on the MC1 the FMULT time depends on the data. (The GSU-1A took 8 in the
-   zero-operand run too; its nonzero case was not measured.) `[VERIFY]` At 21.4 MHz
-   the MC1 does not return from the test (the known runaway).
-5. **MC1 hangs** on two loop bodies that run on the GSU-1A (isolated MULT test
-   and FROM + LMULT, both measured there): 16 x (MULT ; NOP), and 32 x
-   (FROM R1 ; ALT1 ; LMULT). It does not matter whether the loop is closed
-   with LOOP or with DEC R12 ; BNE, whether the program starts with `CACHE` or
-   `CACHE ; NOP`, or whether it runs 1000 or 56470 iterations: all of these
-   hang. Runs of identical multiplies (`N M U F L`), 32 x (FROM R1 ; FMULT) and
-   `mult_check` (each multiply once, straight line) are fine. The cause is
-   unknown; a multiply followed by a different instruction (NOP, FROM) is the
-   common point of the hanging bodies, but FROM after FMULT does not hang.
-   `[VERIFY]` Avoid loops on the MC1 that mix multiplies with other
-   instructions until this is understood; the GSU-1A is not affected. A small
-   loop of NOPs written as `CACHE ; NOP ; FOR: ... ; BRA FOR ; NOP` runs from the
-   cache on the MC1; without the NOP after `CACHE` it hung after the first pass
-   (reported, not reproduced with a test file).
-6. GSU-2: not measured, assumed like the GSU-1A (same VCR=04 family).
-
-All cached results agree with the documented cycle counts (cache speed); the
-documentation says nothing about data dependence, the MC1's ignoring of MS0, or
-the hangs. The earlier uncached figures cannot be compared with the ROM/RAM
-column: only the first 64 bytes of a program were cached, so the numbers are a
-mixture.
-
-Use: on the GSU-1/GSU-2 start programs with `CACHE` and use `c 1` (21.4 MHz);
-at 10.7 MHz (`c 0`) add `m 1` for multiply-heavy code. On the MC1 stay at `c 0`.
-
-## Verification status
-
-Confirmed on the cart:
-
-- Register window decode with A10-A22 at fixed levels (since changed: A10-A14
-  are now driven from GP21-GP25, see below), bus reads and writes,
-  BUS_DELAY_CYCLES = 64, SFR flag bits, R0-R13, the latched-write rule.
-- Cache write/readback, GO set by the R15 high byte, running from the cache
-  (CBR=0), STOP leaving R15 = STOP + 2, resume by rewriting R15, at 21 MHz and
-  at 10.7 MHz.
-- Syscalls read, write and status (echo demo, before the status call became fstat), USB serial round trip.
-- The RAM loader: payload received, stored with STB, LJMP to bank $70 and
-  execution from cart RAM, with the loaded program using the syscalls, through
-  the two-stage boot on the GSU-1 (VCR=04) and the MC1 (10.7 MHz).
-- On the MC1, `l` after a program has run restarts the RAM loader directly
-  (PBR=$70, no stage 1): reload, run, `g` and `l` again work. Stage 1 cannot be
-  run again there (the MC1 keeps the cache window of the program that ran).
-- The monitor at start-up (`mon> `): `l` loads the loader (`READY`), `i` prints
-  the banner, `c 0|1` and `m 0|1` set the clock and MS0 with the refusals between
-  `c 1` and `m 1` (on the GSU-1 and the MC1).
-- The exit syscall, `r`, `g`, `t` (elapsed time at the next exit; an echo program
-  waiting for a key: 1022 ms wall, 176 ms GSU run, 48903 fstat polls, about
-  21 us per syscall) and `l` after an exit, on the MC1 and the GSU-1; `d` through the $6000 window on the
-  GSU-1; `c` / `m` with `t` on the GSU-1 (the program keeps working).
-- The `t` figure "GSU run" has a floor of about 1.9 us per syscall (the Pico
-  polls SFR over the slow bus), the same at 10.7 and 21.4 MHz. It is accurate
-  for long computations between syscalls, not for syscall-heavy loops.
-- The cache window: after the loader, CBR=$0040 (window $0040-$023F); a program that starts with `CACHE` runs 256 NOPs in a loop at 1 cycle each (GSU-1A and MC1).
-- Throughput of the syscall path (measurement build).
-- The Pico SDK build, including `tusb.h` for `USE_TUD_TX_STATUS`.
-- The GSU clock source is the oscillator on the cart; the chip is a GSU-1
-  (VCR=04).
-
-- The hand-assembled echo demo (+1) was assembled with the bass
-  assembler by the user: the generated bytes match, and it runs on both the
-  GSU-1 and the MC1. (`loader_prog` and `boot_prog` were not compared with
-  assembler output; they run correctly on the cart.)
-- MC1 results (diagnostics, two-stage boot, 10.7 MHz) and the GSU-1 / MC1
-  comparison are in the MC1 section above and in
-  `docs/cache-and-chip-notes.ja.md`.
-
-Confirmed by the hang test: an STB or STW followed by STOP with at most one
-instruction (NOP) in between hangs the MC1 but not the GSU-1; two are enough.
-
-Still to verify:
-
-1. That `c` / `m` really change the clock and MS0 after an exit (`t` or `g`):
-   the commands run and the program keeps working, but the effect is not
-   measured (the "GSU run" figure of `t` is dominated by polling latency for
-   syscall-heavy programs).
-
-Not tested, assumed like the GSU-1 (VCR=04 family): the monitor and CFGR.MS0 on the
-GSU-2. A10-A14 and the RAM window are confirmed on the GSU-2 (diag).
-
-Confirmed with the A10-A14 pins: all diagnostic checks pass on the GSU-1 and the
-GSU-2, and [1]-[5] pass on the MC1.
-
-The RAM window: confirmed on the GSU-1 and the GSU-2 (the first version of
-diag [8], host write through the window and read back, passes on both), and
-found not to work on the MC1 (board 1C0N, 10.7 MHz). Full diag [8] on the MC1:
-reads give a constant 00 whatever the data lines were pre-driven to (a bus
-pulled low, or the cart driving 00), or the stale 10 (the SCMR value written
-just before); a byte the GSU stored (5A) is never seen, with SCMR = 00, 08, 10
-or 18 (8.5); and bytes the host writes through the window never reach RAM
-(8.4: the GSU's LDB at $0020 returned the same 1C after writes of 3C and C3).
-The registers stay reachable. So with /ROMSEL held high the S-CPU window
-$6000-$7FFF shows no RAM on the MC1, in either direction. Most likely the MC1
-maps its RAM only at $70-$71 (where the S-CPU reaches it with /ROMSEL low); not
-tested. Since 1.4.0 the monitor's `d` reads the MC1's RAM through bank $70 instead:
-A20-A22 are driven together by GP26 and /ROMSEL by GP27 (see "RAM dump"); confirmed on
-the MC1. An alternative that needs no wiring, a GSU program that reads the RAM and sends
-it with the write syscall, is not built.
-(Loader speed and `BUS_DELAY_CYCLES` tuning moved to "Optimization ideas".)
-
-Open questions, cause unknown (no action planned; notes and ideas for
-investigating each are in `docs/cache-and-chip-notes.ja.md`, section 5):
-
-- The MC1 runs away at 21 MHz in long programs (short diagnostics pass).
-- Why the MC1 uses host-written cache code only in the block that ran last.
-- Why SFR reads 8000 after STOP on the MC1 (0000 on the GSU-1); harmless, the
-  firmware clears it.
-
-## Optimization ideas (not done)
-
-The syscall rate is set by the host's bus accesses (7 per syscall, about
-1.7 us each; see "Measuring throughput"). Figures below are calculated from the
-measured bus times, not measured.
-
-1. **Lower `BUS_DELAY_CYCLES`** (default 64). About 190 of the ~210 cycles per
-   access are the three delays. At 32, each access drops by about 0.8 us and a
-   syscall from about 12.4 us to about 7 us (about 140,000 syscalls/s). Find
-   the smallest value that passes the diagnostic build (`-DGSU_DIAG=1`) on
-   each cart, with margin; the GSU-1 and the MC1 may differ. Then time the
-   loader with the new value (loader speed has only been calculated, about
-   60 KB/s at 64).
-2. **Skip the SFR high read** after STOP. It only clears the IRQ flag, which
-   nothing uses (/IRQ is open, completion is polled). Saves 1 of 7 accesses.
-   Untested on the MC1, where the flag stays set after STOP.
-3. **Block syscalls**: let the GSU pass an address and a count in registers so
-   one STOP moves many bytes (the 12 us cost is paid once per block, not per
-   byte). The biggest gain for bulk transfers; needs new syscall numbers and
-   GSU-side loops.
-4. **Resume with fewer accesses**: the current resume reads R15 (2) and
-   rewrites it (2). A single high-byte write would save 3 accesses, but the
-   low byte is latched, so it only works if the low byte is rewritten too; the
-   current method was chosen deliberately as the most general. Do not change
-   it without asking.
-5. **PIO bus**: move the strobes and data transfer to the RP2040 PIO to cut the
-   per-access time below what the delay loops allow.
+So use `c 1` on the GSU-1 and GSU-2; `m 1` only helps at 10.7 MHz (the two cannot be
+combined). The MC1 ignores MS0. These numbers need a program that starts with
+`CACHE`, see "RAM loader".
 
 ## Sources
 
