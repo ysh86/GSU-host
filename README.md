@@ -47,10 +47,6 @@ these limits.
 
 ## Wiring (5 V cart <-> 3.3 V Pico: level shifters required)
 
-Pin numbers are the 62-pin SNES cartridge connector, from the SNESdev wiki
-(link in Sources). Directions there are read from a diagram, so treat them as
-approximate. Every connector pin is accounted for below.
-
 **Boards and chips** (three inspected carts)
 
 | Cart | PCB | Chip | External clock | A23 (pin 48) | /ROMSEL (pin 49) |
@@ -59,144 +55,54 @@ approximate. Every connector pin is accounted for below.
 | Wild Trax (JP) | 1CA6B-01 | GSU-1A (VCR=04) | not needed | not connected | not connected |
 | Yoshi's Island (JP) | 1CB5B-01 | GSU-2 (VCR=04) | not needed | connected | not connected |
 
-(The GSU-1A is called GSU-1 elsewhere in this README.) One wiring serves all
-three: **A23 low (GND), /ROMSEL high (idle level of GP27)**, the rest as in the pin map. On a board
-that does not connect one of those pins, tying it is harmless. The GSU-2 cart
-also worked with A23 left open, but a connected input should not float, so tie
-it to GND. On 1C0N the clock
-comes from an external 21.477 MHz oscillator module (see below); the other two
-have the oscillator on the cart.
+The GSU-1A is called GSU-1 elsewhere in this README. One wiring serves all three boards.
 
-On all three boards the 16 pins of the two 8-pin groups at the cart's two ends
-(the "expansion terminals") are unused and unconnected, except SYSTEM CLK
-(pin 1) on 1C0N. They are pins 1, 2, 3, 4, 32, 33, 34, 35 and pins 28, 29, 30,
-31, 59, 60, 61, 62: SYSTEM CLK, EXPAND, PA0-PA7, /PRD, /PWR, /WRAMSEL, REFRESH
-and the left/right audio pins. Leave all 16 open (on 1C0N, pin 1 takes the
-external clock).
+**Pin map.** The cartridge's 62-pin edge connector. Pins 01-31 are on the front of the cartridge and
+32-62 on the back; the two pins in one row face each other. **GPn** is a Pico pin, through a level shifter;
+**Low (GND)** is wired to ground; **open** is not connected.
 
-Also on all three boards:
+| Front | Signal | Connection | | Back | Signal | Connection |
+|---|---|---|---|---|---|---|
+| 01 | SYSTEM CLK | open (1C0N: 21.477 MHz clock) | | 32 | /WRAMSEL | open |
+| 02 | EXPAND | open | | 33 | REFRESH | open |
+| 03 | PA6 | open | | 34 | PA7 | open |
+| 04 | /PRD | open | | 35 | /PWR | open |
+| 05 | GND | GND | | 36 | GND | GND |
+| 06 | A11 | **GP22** | | 37 | A12 | **GP23** |
+| 07 | A10 | **GP21** | | 38 | A13 | **GP24** |
+| 08 | A9 | **GP9** | | 39 | A14 | **GP25** |
+| 09 | A8 | **GP8** | | 40 | A15 | **GP28** |
+| 10 | A7 | **GP7** | | 41 | A16 | Low (GND) |
+| 11 | A6 | **GP6** | | 42 | A17 | Low (GND) |
+| 12 | A5 | **GP5** | | 43 | A18 | Low (GND) |
+| 13 | A4 | **GP4** | | 44 | A19 | Low (GND) |
+| 14 | A3 | **GP3** | | 45 | A20 | **GP26** |
+| 15 | A2 | **GP2** | | 46 | A21 | **GP26** |
+| 16 | A1 | **GP1** | | 47 | A22 | **GP26** |
+| 17 | A0 | **GP0** | | 48 | A23 | Low (GND) |
+| 18 | /IRQ | open | | 49 | /ROMSEL | **GP27** |
+| 19 | D0 | **GP10** | | 50 | D4 | **GP14** |
+| 20 | D1 | **GP11** | | 51 | D5 | **GP15** |
+| 21 | D2 | **GP12** | | 52 | D6 | **GP16** |
+| 22 | D3 | **GP13** | | 53 | D7 | **GP17** |
+| 23 | /RD | **GP18** | | 54 | /WR | **GP19** |
+| 24 | CIC data 1 | open | | 55 | CIC data 2 | open |
+| 25 | CIC reset | open | | 56 | CIC CLK | open |
+| 26 | /RESET | **GP20** | | 57 | PHI2 | open |
+| 27 | +5 V | +5 V | | 58 | +5 V | +5 V |
+| 28 | PA0 | open | | 59 | PA1 | open |
+| 29 | PA2 | open | | 60 | PA3 | open |
+| 30 | PA4 | open | | 61 | PA5 | open |
+| 31 | Audio L | open | | 62 | Audio R | open |
 
-- PHI2 (CPU clock, pin 57) is not connected.
-- Every cart has a CIC (the lock-out chip, connector pins 24, 25, 55, 56), but it
-  is not connected to the Super FX, and the carts run with those pins open, so
-  it plays no part here.
+Notes:
 
-Consequently the GSU clock comes from the oscillator on the cart (or from the
-external module on 1C0N), not from the Pico. The cart runs from power plus the
-signals in the first two tables.
-
-**Pin map**
-
-All 62 connector pins and how this project treats each one. Each row shows
-two pins that face each other across the card edge: pin i on one side
-(1-31, left column) and pin i+31 on the other (32-62, right column). Signal
-names and the `dir` column come from the SNESdev wiki table (in = to the cart, out = to the
-console, bi = bidirectional; the directions are read from a diagram, so treat
-them as approximate). The `role` column is this project's decision, as in
-the tables below.
-
-```
- # signal     dir role  |  # signal     dir role
-------------------------+------------------------
- 1 SYSTEM CLK in  open* | 32 /WRAMSEL   in  open*
- 2 EXPAND     bi  open* | 33 REFRESH    in  open*
- 3 PA6        in  open* | 34 PA7        in  open*
- 4 /PRD       in  open* | 35 /PWR       in  open*
- 5 GND        --  GND   | 36 GND        --  GND
- 6 A11        in  GP22  | 37 A12        in  GP23
- 7 A10        in  GP21  | 38 A13        in  GP24
- 8 A9         in  GP9   | 39 A14        in  GP25
- 9 A8         in  GP8   | 40 A15        in  GP28
-10 A7         in  GP7   | 41 A16        in  L
-11 A6         in  GP6   | 42 A17        in  L
-12 A5         in  GP5   | 43 A18        in  L
-13 A4         in  GP4   | 44 A19        in  L
-14 A3         in  GP3   | 45 A20        in  GP26
-15 A2         in  GP2   | 46 A21        in  GP26
-16 A1         in  GP1   | 47 A22        in  GP26
-17 A0         in  GP0   | 48 A23        in  L
-18 /IRQ       out open  | 49 /ROMSEL    in  GP27
-19 D0         bi  GP10  | 50 D4         bi  GP14
-20 D1         bi  GP11  | 51 D5         bi  GP15
-21 D2         bi  GP12  | 52 D6         bi  GP16
-22 D3         bi  GP13  | 53 D7         bi  GP17
-23 /RD        in  GP18  | 54 /WR        in  GP19
-24 CIC data 1 bi  open  | 55 CIC data 2 bi  open
-25 CIC reset  in  open  | 56 CIC CLK    out open
-26 /RESET     bi  GP20  | 57 PHI2       in  open
-27 +5V        --  +5V   | 58 +5V        --  +5V
-28 PA0        in  open* | 59 PA1        in  open*
-29 PA2        in  open* | 60 PA3        in  open*
-30 PA4        in  open* | 61 PA5        in  open*
-31 Audio L    out open* | 62 Audio R    out open*
-```
-
-| role | meaning |
-|------|---------|
-| GPn  | driven by Pico GPIO n, through a level shifter |
-| L    | hard-wired low |
-| open | leave open (not needed, or not connected on the inspected carts) |
-| open* | one of the 16 expansion-terminal pins: unused and unconnected (SYSTEM CLK on 1C0N excepted), leave open |
-| +5V, GND | power |
-
-SYSTEM CLK on 1C0N: the MARIO chip needs a 21.477 MHz oscillator module on the
-cart's 5 V supply, with its output on pin 1. This is done outside the Pico; the
-firmware has no clock output (GP21/23/24/25, the RP2040's clock output pins,
-carry A10-A14). Confirmed on a Japanese Star Fox cart.
-
-**Driven by the Pico (through level shifters)**
-
-| Pico    | Cart signal | Connector pins |
-|---------|-------------|----------------|
-| GP0-9   | A0-A9       | 17,16,15,14,13,12,11,10,9,8 |
-| GP10-17 | D0-D7       | 19,20,21,22, 50,51,52,53 |
-| GP18    | /RD         | 23 |
-| GP19    | /WR         | 54 |
-| GP20    | /RESET      | 26 (bidirectional on the console; the firmware only drives it) |
-| GP21-25 | A10-A14     | 7, 6, 37, 38, 39 |
-| GP26    | A20, A21, A22 joined (bank $70 when High) | 45, 46, 47 |
-| GP27    | /ROMSEL (Low selects the cart's ROM/RAM region) | 49 |
-| GP28    | A15 (only the bank $70 dump uses it) | 40 |
-
-A10-A14 are driven so the same wires select the GSU registers (A12=A13=1,
-the rest 0: $3000-$33FF) or the cart RAM window (A13=A14=1, A10-A12 = 1 KB
-block: $6000-$7FFF). They sit at the register levels except while the monitor
-reads RAM. If you wired them to fixed levels before (A12, A13 high, A10, A11,
-A14 low), move those five wires to GP21-GP25.
-
-**Hard-wired levels** (so the cart decodes bank $00)
-
-| Level | Signals (connector pins) |
-|-------|--------------------------|
-| Low   | A16-A19 (41-44), A23 (48) |
-
-A20-A22 (45-47, joined), /ROMSEL (49) and A15 (40) come from GP26, GP27 and GP28 and idle at
-Low, High and Low, which is what the earlier hard-wiring did. (Boards wired the old way
-still work; only bank $70 mode needs the change.)
-
-A23 matters only on 1CB5B-01 and /ROMSEL only on 1C0N; elsewhere the pins are
-not connected on the PCB and the level is ignored.
-
-**Power**
-
-| Signal | Pins | Notes |
-|--------|------|-------|
-| +5V    | 27, 58 | power the cart from 5 V |
-| GND    | 5, 36 | common with the Pico |
-
-**Leave open**
-
-| Signal | Pin | Notes |
-|--------|-----|-------|
-| Expansion group A: SYSTEM CLK, EXPAND, PA6, /PRD, /WRAMSEL, REFRESH, PA7, /PWR | 1, 2, 3, 4, 32, 33, 34, 35 | unused and unconnected on all three boards, except SYSTEM CLK on 1C0N: leave open. The oscillator is on the cart, so no external clock is needed (on 1C0N, pin 1 takes the external clock module) |
-| Expansion group B: PA0, PA2, PA4, left audio, PA1, PA3, PA5, right audio | 28, 29, 30, 31, 59, 60, 61, 62 | unused and unconnected on all three boards: leave open |
-| PHI2 | 57 | CPU clock, not connected on any of the three boards: leave open |
-| /IRQ | 18 | cart output; the host polls SFR.GO and masks IRQ in CFGR, so leave open (pull-up if you use it later) |
-| CIC data 1, CIC reset, CIC data 2, CIC CLK | 24, 25, 55, 56 | the CIC is on every cart but not connected to the Super FX, so it is not needed; leave open |
-
-Cart ROM is never read by the host. Cart RAM is read only by the monitor
-(through the window above, with the GSU stopped). The host polls SFR.GO
-instead of using /IRQ.
+- GND (05, 36) is shared with the Pico. +5 V (27, 58) is the cart's supply.
+- 1C0N only: pin 01 needs a 21.477 MHz oscillator module (5 V). The other boards have the oscillator on the
+  cart. The Pico makes no clock.
+- GP26 drives three pins, A20, A21 and A22, joined.
+- GP26, GP27 and GP28 are only used by the monitor's bank $70 dump (see "Monitor"). Without it they can be
+  wired to fixed levels instead: A20-A22 and A15 Low, /ROMSEL High.
 
 ## Startup text, then binary
 
