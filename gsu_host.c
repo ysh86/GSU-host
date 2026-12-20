@@ -20,22 +20,22 @@
 //
 // STOP semantics (fullsnes, GSU-n chapter): STOP clears GO, sets IRQ (even if
 // masked) and leaves R15 = STOP address + 2. The byte after STOP is
-// prefetched but NOT executed, so it is a dummy and resume skips it.
+// prefetched but NOT executed, so it is a dummy and resume skips it. The MC1 has
+// also been seen to leave STOP + 1, so that byte must always be a NOP.
 // The code cache is NOT cleared by STOP; it is cleared by CACHE, LJMP, or a
 // host write of GO=0 to SFR (which also sets CBR=0).
 //
-// STATUS: confirmed on hardware, on a GSU-1 and on a MARIO chip (MC1): bus,
+// STATUS: confirmed on hardware, on a GSU-1, a GSU-2 and a MARIO chip (MC1): bus,
 // registers, cache, start/STOP/resume, syscalls and the RAM loader (see the
 // README). The STB-then-STOP hang (fullsnes) was reproduced on the MC1 and is
-// absent on the GSU-1. On the MC1, 0 or 1 NOP between the write
-// and STOP hangs, 2 or more are fine.
+// absent on the GSU-1 and GSU-2. On the MC1, 0 or 1 NOP between the write
+// and STOP hangs, 2 or more are fine (at 10.7 MHz).
 // The A10-A14 outputs and the RAM window (diag [8], host write/readback) are
 // confirmed on a GSU-1 and a GSU-2; on the MC1 (board 1C0N) the window neither
 // reads nor writes RAM (diag [8].2-.5), so on the MC1 (detected by VCR=01) the monitor's
-// "d" reads through bank $70 instead (A20-A22, /ROMSEL; confirmed). Confirmed on a GSU-1 and the MC1: the monitor (l, i, c,
-// m, r, g, t, the exit syscall) and the loader running from cart RAM at $0000; "d"
-// through the window on the GSU-1. The GSU-2 was not run with the monitor (assumed like the GSU-1).
-// c after an exit really changes the clock (MC1, 1.5.0). Not measured (marked [VERIFY]): the same for m (MS0).
+// "d" reads through bank $70 instead (A20-A22, /ROMSEL; confirmed). Confirmed on all three: the monitor (l, i, c,
+// m, r, g, t, b, the exit syscall) and the loader running from cart RAM at $0000; "d"
+// through the window on the GSU-1 and GSU-2. c and m after an exit take effect (m: not on the MC1, which ignores MS0).
 
 #include <stdio.h>
 #include <stdint.h>
@@ -88,9 +88,10 @@
 #define AH_REGS    0x0C
 #define AH_RAM     0x18
 
-// Strobe/setup delay in system-clock cycles (64 = ~0.5 us at 129 MHz).
-// Increase if reads are flaky.
-#define BUS_DELAY_CYCLES   64
+// Strobe/setup delay in system-clock cycles (32 = ~0.25 us at 129 MHz), used before, during and after
+// each strobe. Only the one during the strobe matters. No errors down to 12 on the MC1 (cart RAM reads),
+// 6 on the GSU-1 and GSU-2 (system calls at 10.7 MHz). Increase if reads are flaky.
+#define BUS_DELAY_CYCLES   32
 
 // TDRE uses the TinyUSB CDC write FIFO. Set to 0 to report TDRE = "USB
 // connected" using only the stdio API.
@@ -117,16 +118,15 @@
 #define SCMR_RAN    0x08
 #define SCMR_RON    0x10
 #define SCMR_NORMAL (SCMR_RAN | SCMR_RON)  // GSU owns ROM and RAM (normal running)
-#define CFGR_IRQOFF 0x80                 // bit7 = IRQ mask (we poll GO instead).
-#define CFGR_MS0    0x20                 // bit5 = MS0, multiplier speed (0 standard, 1 high)
-                                         // NOT 0x20: that is MS0 (multiplier high
-                                         // speed), which must be 0 with CLSR=1.
+#define CFGR_IRQOFF 0x80                 // bit7 = IRQ mask (we poll GO instead)
+#define CFGR_MS0    0x20                 // bit5 = MS0, multiplier speed (0 standard, 1 high);
+                                         // must be 0 with CLSR=1
 // GSU clock and multiplier speed are runtime settings of the monitor ("c 0|1",
 // "m 0|1"), applied when the loader is loaded ("l") and, if changed, at "g". Defaults:
-// 10.7 MHz, standard multiplier. 21.4 MHz runs away on the MC1 in longer programs
+// 10.7 MHz, standard multiplier. At 21.4 MHz the loader does not finish on the MC1
 // (README); MS0 is for the 10.7 MHz clock only (docs) and measured to speed up
-// UMULT/FMULT/LMULT by 3-4 cycles on the GSU-1A, no effect on the MC1 (the
-// GSU-2 is assumed like the GSU-1A, not measured).
+// UMULT/FMULT/LMULT by 1/4/4 cycles on the GSU-1A, no effect on the MC1 (the
+// GSU-2 is the same as the GSU-1A).
 static bool opt_clk21 = false;           // c 1: CLSR = 1 (21.4 MHz)
 static bool opt_ms0 = false;             // m 1: CFGR bit 5 (multiplier high speed)
 static bool applied_valid = false;       // CFGR/CLSR written at least once (by "l")
@@ -240,7 +240,7 @@ static bool is_mc1(void);
 #define RAM_WINDOW_SIZE 0x2000
 // Bank $70 mode (monitor `b`): A20-A22 High, /ROMSEL Low, so A0-A15 address
 // the 64 KB at $70:0000-$FFFF directly. Confirmed on the MC1 and the GSU-1
-// (b 0 and b 1 agree); the GSU-2 was not run with it.
+// (b 0 and b 1 agree) and the GSU-2.
 #define RAM_BANK_SIZE   0x10000u
 
 static inline uint32_t ram_addr_bits(uint16_t off) {
@@ -351,8 +351,8 @@ static const uint8_t measure_prog[16] __attribute__((unused)) = {
     0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
 };
 
-// Stage-1 boot, used on every chip. On the MARIO chip only cache line 0
-// ($00-$0F) is reliably executed when the host writes it (see the README, MC1
+// Stage-1 boot, used on every chip. On the MARIO chip host-written code only
+// works inside the 16-byte block that ran last (see the README, MC1
 // section), so this 15-byte program fits in line 0. The host
 // presets R2 = byte count (sizeof loader_prog), R1 = 0 (RAM address), R4 = 0
 // (jump target) and R8 = $70 (RAM bank) before starting it. It reads bytes with
@@ -760,9 +760,9 @@ static void diag_lines(void) {
     for (unsigned i = 0; i < sizeof tests / sizeof tests[0]; i++) diag_line_test(&tests[i]);
 }
 
-// [7] "last block" hypothesis for the MC1: host-written code is used only while
+// [7] "last block" rule of the MC1 (confirmed): host-written code is used only while
 // execution stays in the block that ran last; entering another block reads ROM.
-// Prediction: a block-0 program started right after a run that ended in block 1
+// So there a block-0 program started right after a run that ended in block 1
 // FAILS, and started again right after that (the failed run ended in block 0) PASSES.
 static void diag_lastblock(void) {
     printf("[7] last-block test (MC1-like chips: step 2 FAIL, step 3 PASS; GSU-1: both PASS)\r\n");
@@ -1045,7 +1045,7 @@ static void mon_dump(bool bank, uint16_t start, uint16_t end) {
 
 static bool is_mc1(void) { return reg_read(GSU_VCR) == 0x01; }   // MARIO chip: VCR=01
 
-// "c 0|1" and "m 0|1": p points after the command letter. Takes effect at "l".
+// "c 0|1" and "m 0|1": p points after the command letter. Takes effect at "l" or "g".
 static void mon_cmd_cm(char cmd, const char *p) {
     uint32_t v;
     if (!mon_hex(p, &v) || v > 1) { printf("usage: %c 0|1\r\n", cmd); return; }
@@ -1149,7 +1149,7 @@ static enum mon_result monitor(bool resumable) {
 // Writes CFGR and CLSR from the c/m settings. With force=false (monitor "g") it
 // writes only what changed since the last write, so an unchanged "g" touches
 // nothing. The GSU is stopped (GO=0) whenever this is called. Measured on the
-// MC1: the clock changes (a timed loop takes half the time). [VERIFY]: the same for MS0.
+// MC1, GSU-1 and GSU-2: the clock changes (a timed loop takes half the time); on the GSU-1 and GSU-2 MS0 too.
 static void gsu_apply_config(bool force) {
     if (force || !applied_valid || opt_ms0 != applied_ms0)
         reg_write(GSU_CFGR, CFGR_IRQOFF | (opt_ms0 ? CFGR_MS0 : 0));
@@ -1166,7 +1166,7 @@ static void gsu_apply_config(bool force) {
 // the cache window (CBR) and the cache lines of the program that ran, ignores host
 // writes to them, and so cannot run stage 1 again (an experiment showed the first
 // instruction fetched at $0000 was 00 = STOP). Instead the loader that stage 1
-// left in cart RAM at $0000 is started directly with PBR=$70 (see "RAM loader" in
+// left in cart RAM at $0000 is started directly with PBR=$70 (see "Loading and running" in
 // the README: programs must not write $0000-$004F).
 static void gsu_boot(bool restart) {
     gsu_apply_config(true);

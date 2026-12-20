@@ -6,9 +6,8 @@ cart RAM, starts the GSU and serves its system calls (exit, read, write, fstat)
 over USB serial. The sister project for the SA-1 is
 [SA-1-host](https://github.com/ysh86/SA-1-host).
 
-**Status:** runs on a GSU-1 cart (board 1CA6B-01) and on a MARIO chip (MC1) cart
-(1C0N). On a GSU-2 cart (1CB5B-01) the bus and the cart RAM have been tested,
-but not the monitor. `CHANGELOG.md` lists the changes per version.
+**Status:** runs on a GSU-1 cart (board 1CA6B-01), a GSU-2 cart (1CB5B-01) and a
+MARIO chip (MC1) cart (1C0N). `CHANGELOG.md` lists the changes per version.
 
 **Licence.** MIT (`LICENSE`).
 
@@ -22,17 +21,16 @@ but not the monitor. `CHANGELOG.md` lists the changes per version.
 
 The firmware detects the MC1 from VCR=01. Programs for it must follow these rules:
 
-- **Use 10.7 MHz** (`c 0`, the default). At 21.4 MHz longer programs run away.
+- **Use 10.7 MHz** (`c 0`, the default). At 21.4 MHz the loader does not finish.
 - **Put at least two instructions between a RAM write (STB, STW) and STOP.** With
   none or one the chip hangs.
-- **Do not write R14.** A program that did ran old code after its first system
-  call. Use R12, R13 or RAM.
-- **Avoid loops that mix multiplies with other instructions.** Some of them hang
-  the chip (16 x `MULT ; NOP`, for example); runs of identical multiplies are fine.
+- **No multiply at an address ending in `E`.** The instructions after a multiply opcode (`$80-$8F`, `$9F`) at
+  `$xxxE` are skipped or run twice. Put a NOP before its prefixes (`FROM`, `ALT1`) to move it.
+- **No STOP at an address ending in `F`.** It hangs the chip.
 - Code that the host writes into the cache only works inside the 16-byte block
   that ran last. The loader takes care of this: programs run from cart RAM.
 
-The 1C0N board also needs the clock on pin 1, see "Wiring". The GSU-1 has none of
+The 1C0N board also needs the clock on pin 1, see "Wiring". The GSU-1 and GSU-2 have none of
 these limits.
 
 ## Wiring (5 V cart <-> 3.3 V Pico: level shifters required)
@@ -143,7 +141,7 @@ the registers; `g` and `t` are refused, `l` loads a program).
 
 Always put a NOP (`$01`) after STOP: it is a dummy that resume normally skips, but
 it may be executed. The byte after a branch or jump is always executed, before the
-jump. One system call takes about 12 us (nop) to 16 us (read).
+jump. One system call takes about 7 us (nop) to 9 us (read).
 
 The status bits follow the low two bits of a 6850 ACIA status register.
 Bits 7..2 are returned as 0. TDRE is "USB connected and the CDC write FIFO
@@ -210,8 +208,8 @@ How `d` reads the cart RAM (only while the GSU is stopped, with SCMR.RAN=0):
   first 8 KB. It works on the GSU-1 and GSU-2; the MC1 shows no RAM there.
 - **Bank $70** (`b 1`, the default on the MC1): A20-A22 High (GP26), /ROMSEL Low
   (GP29), A15 from GP23, so offsets 0000-FFFF (64 KB) are reachable; a smaller RAM
-  is mirrored. The three pins are switched only while `d` reads. Confirmed on the
-  MC1 and the GSU-1. On a board without these wires the dump does not show the RAM
+  is mirrored. The three pins are switched only while `d` reads. Confirmed on all
+  three chips. On a board without these wires the dump does not show the RAM
   (without GP23 only the lower 32 KB are distinct).
 
 ## Sources

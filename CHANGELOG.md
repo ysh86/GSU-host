@@ -1,10 +1,14 @@
 # Changelog
 
-## 1.5.0 (candidate, so far tested on the 1C0N board only)
+## 1.5.0
 - **Breaking: new wiring**, closer to SA-1-host. A10 = GP27, A12 = GP28, A14 = GP21, A15 = GP23, /ROMSEL = GP29
   (A11, A13 and A20-A22 stay on GP22, GP24 and GP26).
 - The Pico makes the cart's SYSTEM CLK (21.5 MHz, GP25 to pin 1): the 1C0N board no longer needs an oscillator
   module. The Pico runs at 129 MHz.
+- System calls take about half the time (nop 6.8 us, was 12.2): the bus delay is 32 cycles, was 64.
+- Tested on all three boards; the monitor and the high-speed multiplier (`m 1`) are now confirmed on the GSU-2 too.
+- README: the MC1 rules about R14 and mixed multiply loops were wrong. The real causes are a multiply opcode at
+  `$xxxE` and a STOP at `$xxxF`.
 
 ## 1.4.2
 - Documentation only: shorter README (how to use it), with an annotated echo example. The firmware is the same as 1.4.1.
