@@ -29,13 +29,13 @@
 // README). The STB-then-STOP hang (fullsnes) was reproduced on the MC1 and is
 // absent on the GSU-1. On the MC1, 0 or 1 NOP between the write
 // and STOP hangs, 2 or more are fine.
-// A10-A14 on GP21-GP25 and the RAM window (diag [8], host write/readback) are
+// The A10-A14 outputs and the RAM window (diag [8], host write/readback) are
 // confirmed on a GSU-1 and a GSU-2; on the MC1 (board 1C0N) the window neither
 // reads nor writes RAM (diag [8].2-.5), so on the MC1 (detected by VCR=01) the monitor's
-// "d" reads through bank $70 instead (GP26 = A20-A22, GP27 = /ROMSEL; confirmed). Confirmed on a GSU-1 and the MC1: the monitor (l, i, c,
+// "d" reads through bank $70 instead (A20-A22, /ROMSEL; confirmed). Confirmed on a GSU-1 and the MC1: the monitor (l, i, c,
 // m, r, g, t, the exit syscall) and the loader running from cart RAM at $0000; "d"
 // through the window on the GSU-1. The GSU-2 was not run with the monitor (assumed like the GSU-1).
-// Not measured (marked [VERIFY]): that c/m really change the clock and MS0.
+// c after an exit really changes the clock (MC1, 1.5.0). Not measured (marked [VERIFY]): the same for m (MS0).
 
 #include <stdio.h>
 #include <stdint.h>
@@ -55,35 +55,46 @@
 #define PIN_RD     18              // /RD
 #define PIN_WR     19              // /WR
 #define PIN_RESET  20              // /RESET
-#define PIN_A10    21              // A10..A14 -> GP21..GP25
-#define AH_MASK    (0x1Fu << PIN_A10)
+// GP25, GP27 and GP28 are the same as in SA-1-host (since 1.5.0).
+#define PIN_A14    21              // cart pin 39
+#define PIN_A11    22              // cart pin 6
+#define PIN_A15    23              // cart pin 40, only for the bank $70 dump
+#define PIN_A13    24              // cart pin 38
+#define PIN_CLK    25              // SYSTEM CLK, cart pin 1 (GPOUT3 is GP25)
 #define PIN_BANK   26              // A20+A21+A22 (cart pins 45-47, joined): High = bank $70
-#define PIN_ROMSEL 27              // /ROMSEL (/CART, cart pin 49): Low = ROM/RAM region selected
-#define PIN_A15    28              // A15 (cart pin 40), only for the bank $70 dump
+#define PIN_A10    27              // cart pin 7
+#define PIN_A12    28              // cart pin 37
+#define PIN_ROMSEL 29              // /ROMSEL (/CART, cart pin 49): Low = ROM/RAM region selected
+#define AH_MASK    ((1u << PIN_A10) | (1u << PIN_A11) | (1u << PIN_A12) | (1u << PIN_A13) | (1u << PIN_A14))
 #define A15_MASK   (1u << PIN_A15)
 #define SEL_MASK   ((1u << PIN_BANK) | (1u << PIN_ROMSEL))
 
-// A10..A14 are driven by the Pico: bit 0 = A10 ... bit 4 = A14.
+// The Pico makes the cart's SYSTEM CLK: 129 MHz / 6 = 21.5 MHz (console: 21.477 MHz). The divider is a whole
+// number, so the clock has no divider jitter. Only the 1C0N (MC1) board uses it; on the others pin 1 is not
+// connected. GSU_PICO_CLOCK=0 leaves GP25 an input, for an external oscillator on pin 1.
+#ifndef GSU_PICO_CLOCK
+#define GSU_PICO_CLOCK 1
+#endif
+#define SYS_KHZ        129000
+#define CLK_OUT_DIV    6.0f
+
+// A10..A14 are driven by the Pico. As a 5-bit value, bit 0 = A10 ... bit 4 = A14 (see ah_bits()):
 //   AH_REGS: A12=1, A13=1 (A10, A11, A14 = 0)  -> $3000-$33FF, the GSU registers
 //   AH_RAM : A13=1, A14=1, A12..A10 = block    -> $6000-$7FFF, cart RAM window
-// A16-A19 and A23 must be hard-wired low. A20-A22 (joined), /ROMSEL and A15 are driven
-// by GP26, GP27 and GP28 (idle: A20-A22 low, /ROMSEL high, A15 low, so the cart decodes
-// bank $00 as with the earlier hard-wired levels; a board without these wires is unaffected).
+// A16-A19 and A23 must be hard-wired low. A20-A22 (joined), /ROMSEL and A15 are driven too
+// (idle: A20-A22 low, /ROMSEL high, A15 low, so the cart decodes bank $00).
 // Only the monitor's RAM dump through bank $70 (`b`, the MC1 default) uses them.
 // A23 is connected on only one of the three inspected boards (README, "Boards and chips").
-// There is no clock output: a cart that needs SYSTEM CLK gets an external
-// oscillator (the only RP2040 clock output pins, GP21/23/24/25, are the A10-A14
-// lines now).
 #define AH_REGS    0x0C
 #define AH_RAM     0x18
 
-// Strobe/setup delay in system-clock cycles (64 = ~0.5 us at 125 MHz).
+// Strobe/setup delay in system-clock cycles (64 = ~0.5 us at 129 MHz).
 // Increase if reads are flaky.
 #define BUS_DELAY_CYCLES   64
 
 // TDRE uses the TinyUSB CDC write FIFO. Set to 0 to report TDRE = "USB
 // connected" using only the stdio API.
-#define GSU_HOST_VERSION "1.4.2"
+#define GSU_HOST_VERSION "1.5.0"
 
 #ifndef USE_TUD_TX_STATUS
 #define USE_TUD_TX_STATUS  1
@@ -161,11 +172,25 @@ static bool applied_clk21, applied_ms0;  // what is in the chip now (CFGR cannot
 // ----------------------------------------------------------- bus layer ----
 static inline void bus_delay(void) { busy_wait_at_least_cycles(BUS_DELAY_CYCLES); }
 
+// A10-A14 (5-bit value, bit 0 = A10) as GPIO bits; the pins are not in a row.
+static inline uint32_t ah_bits(uint32_t v) {
+    return ((v & 1u) << PIN_A10) | (((v >> 1) & 1u) << PIN_A11) | (((v >> 2) & 1u) << PIN_A12) |
+           (((v >> 3) & 1u) << PIN_A13) | (((v >> 4) & 1u) << PIN_A14);
+}
+
+#if GSU_PICO_CLOCK
+static void clk_out_init(void) {
+    gpio_set_drive_strength(PIN_CLK, GPIO_DRIVE_STRENGTH_12MA);
+    gpio_set_slew_rate(PIN_CLK, GPIO_SLEW_RATE_FAST);
+    clock_gpio_init(PIN_CLK, CLOCKS_CLK_GPOUT3_CTRL_AUXSRC_VALUE_CLK_SYS, CLK_OUT_DIV);
+}
+#endif
+
 static void bus_init(void) {
     const uint32_t ctl = (1u << PIN_RD) | (1u << PIN_WR) | (1u << PIN_RESET);
     gpio_init_mask(A_MASK | AH_MASK | D_MASK | ctl | SEL_MASK | A15_MASK);
     // A0-A9 = 0, A10-A14 = register window, strobes inactive (high)
-    gpio_put_masked(A_MASK | AH_MASK | ctl, ((uint32_t)AH_REGS << PIN_A10) | ctl);
+    gpio_put_masked(A_MASK | AH_MASK | ctl, ah_bits(AH_REGS) | ctl);
     gpio_set_dir_out_masked(A_MASK | AH_MASK | ctl);
     // bank $00 (A20-A22 low), /ROMSEL high
     gpio_put_masked(SEL_MASK | A15_MASK, 1u << PIN_ROMSEL);
@@ -206,25 +231,25 @@ static void cart_reset(void) {
 // ------------------------------------------------------- cart RAM window ----
 // Confirmed on a GSU-1 and a GSU-2. With A13=A14=1 and A15=0 the cart maps its RAM at
 // $6000-$7FFF in bank $00: 8 KB = RAM $0000-$1FFF (the first 8 KB of the RAM the
-// GSU sees at $70:0000). A0-A9 come from GP0-GP9 and A10-A12 from GP21-GP23, so
-// the Pico can reach all 8 KB. The GSU must be stopped (GO=0) and SCMR.RAN must
+// GSU sees at $70:0000). The Pico drives A0-A12, so it can
+// reach all 8 KB. The GSU must be stopped (GO=0) and SCMR.RAN must
 // give the RAM to the S-CPU for the duration; both functions set RAN=0 and put
 // SCMR_NORMAL back. The address lines return to the register window levels, so
 // reg_read()/reg_write() can be used straight afterwards.
 static bool is_mc1(void);
 #define RAM_WINDOW_SIZE 0x2000
-// Bank $70 mode (monitor `b`): A20-A22 High, /ROMSEL Low, A15 from GP28, so A0-A15 address
-// the 64 KB at $70:0000-$FFFF directly. Needs GP26, GP27 and GP28 wired (README). Confirmed on the MC1 and the GSU-1
+// Bank $70 mode (monitor `b`): A20-A22 High, /ROMSEL Low, so A0-A15 address
+// the 64 KB at $70:0000-$FFFF directly. Confirmed on the MC1 and the GSU-1
 // (b 0 and b 1 agree); the GSU-2 was not run with it.
 #define RAM_BANK_SIZE   0x10000u
 
 static inline uint32_t ram_addr_bits(uint16_t off) {
     return ((uint32_t)(off & 0x3FF) << PIN_A0) |
-           ((uint32_t)(AH_RAM | ((off >> 10) & 7)) << PIN_A10);
+           ah_bits(AH_RAM | ((off >> 10) & 7));
 }
 
 static inline uint32_t ram_bank_addr_bits(uint32_t off) {   // A0-A15 = off, in bank $70
-    return ((off & 0x3FFu) << PIN_A0) | (((off >> 10) & 0x1Fu) << PIN_A10) | (((off >> 15) & 1u) << PIN_A15);
+    return ((off & 0x3FFu) << PIN_A0) | ah_bits((off >> 10) & 0x1Fu) | (((off >> 15) & 1u) << PIN_A15);
 }
 
 // Reads up to n bytes from RAM offset off; returns how many were read
@@ -244,7 +269,7 @@ static uint16_t ram_read_ex(bool bank, uint16_t off, uint8_t *buf, uint16_t n) {
         gpio_put(PIN_RD, 1);
         bus_delay();
     }
-    gpio_put_masked(A_MASK | AH_MASK | A15_MASK, (uint32_t)AH_REGS << PIN_A10);
+    gpio_put_masked(A_MASK | AH_MASK | A15_MASK, ah_bits(AH_REGS));
     if (bank) { gpio_put_masked(SEL_MASK, 1u << PIN_ROMSEL); bus_delay(); }   // back to bank $00, /ROMSEL high
     reg_write(GSU_SCMR, SCMR_NORMAL);
     return n;
@@ -265,7 +290,7 @@ static void ram_write(uint16_t off, uint8_t v) {
     gpio_put(PIN_WR, 1);
     bus_delay();
     gpio_set_dir_in_masked(D_MASK);
-    gpio_put_masked(A_MASK | AH_MASK, (uint32_t)AH_REGS << PIN_A10);
+    gpio_put_masked(A_MASK | AH_MASK, ah_bits(AH_REGS));
     reg_write(GSU_SCMR, SCMR_NORMAL);
 }
 #endif
@@ -761,7 +786,7 @@ static void diag_lastblock(void) {
     else              printf("    result: unclear.\r\n");
 }
 
-// [8] cart RAM window (A10-A14 on GP21-GP25). Confirmed on a GSU-1 and a GSU-2.
+// [8] cart RAM window. Confirmed on a GSU-1 and a GSU-2.
 // 8.1 float scan (informational): reads a few addresses in every 1 KB block with
 //     the data lines pre-driven to 00 and to FF before the read. Values that follow
 //     the pre-driven level mean a floating bus. A stable 00/00 is NOT proof that
@@ -788,7 +813,7 @@ static uint8_t diag_ram_peek_s(uint16_t off, uint8_t pre, uint8_t scmr) {
     uint8_t v = (uint8_t)((gpio_get_all() & D_MASK) >> PIN_D0);
     gpio_put(PIN_RD, 1);
     bus_delay();
-    gpio_put_masked(A_MASK | AH_MASK, (uint32_t)AH_REGS << PIN_A10);
+    gpio_put_masked(A_MASK | AH_MASK, ah_bits(AH_REGS));
     reg_write(GSU_SCMR, SCMR_NORMAL);
     return v;
 }
@@ -812,7 +837,7 @@ static bool diag_gsu_store(uint16_t addr, uint8_t val) {
 }
 
 static void diag_ramwin(void) {
-    printf("[8] cart RAM window ($6000-$7FFF, A10-A14 = GP21-GP25)\r\n");
+    printf("[8] cart RAM window ($6000-$7FFF)\r\n");
     // 8.1 float scan
     static const uint16_t offs[4] = {0x000, 0x155, 0x2AA, 0x3FF};
     int floating = 0;
@@ -943,7 +968,7 @@ static void diag_run(void) {
 //                   cart RAM is 0000-1FFF through the $6000 window (8 KB), or 0000-FFFF through
 //                   bank $70 (see b); an eaddr beyond it is cut off
 //   b [0|1]         RAM read path for d: b = auto (bank $70 on the MC1, the window on the
-//                   others), b 0 = $6000 window, b 1 = bank $70 (needs GP26-GP28 wired)
+//                   others), b 0 = $6000 window, b 1 = bank $70
 //   r               R0-R15, SFR, PBR, CBR
 //   g               resume the GSU after the exit (not possible before the first load)
 //   t               like g, and at the next exit print the elapsed time
@@ -1070,7 +1095,7 @@ static void mon_cmd_b(const char *p) {
         opt_bank_auto = true;
     }
     mon_next = 0;
-    printf("d reads RAM through %s%s\r\n", dump_bank() ? "bank $70 (64 KB, GP26-GP28)" : "the $6000 window (8 KB)",
+    printf("d reads RAM through %s%s\r\n", dump_bank() ? "bank $70 (64 KB)" : "the $6000 window (8 KB)",
            opt_bank_auto ? " (auto)" : "");
 }
 
@@ -1123,8 +1148,8 @@ static enum mon_result monitor(bool resumable) {
 // ---------------------------------------------------------------- boot ----
 // Writes CFGR and CLSR from the c/m settings. With force=false (monitor "g") it
 // writes only what changed since the last write, so an unchanged "g" touches
-// nothing. The GSU is stopped (GO=0) whenever this is called. [VERIFY]: the program keeps
-// running after the change (GSU-1), but the effect on the clock is not measured.
+// nothing. The GSU is stopped (GO=0) whenever this is called. Measured on the
+// MC1: the clock changes (a timed loop takes half the time). [VERIFY]: the same for MS0.
 static void gsu_apply_config(bool force) {
     if (force || !applied_valid || opt_ms0 != applied_ms0)
         reg_write(GSU_CFGR, CFGR_IRQOFF | (opt_ms0 ? CFGR_MS0 : 0));
@@ -1182,6 +1207,10 @@ static void print_banner(void) {
 }
 
 int main(void) {
+    set_sys_clock_khz(SYS_KHZ, true);        // before stdio
+#if GSU_PICO_CLOCK
+    clk_out_init();                          // before the cart leaves reset
+#endif
     stdio_init_all();
 
     sleep_ms(2000);                          // let USB serial enumerate

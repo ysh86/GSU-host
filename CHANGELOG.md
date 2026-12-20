@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.0 (candidate, so far tested on the 1C0N board only)
+- **Breaking: new wiring**, closer to SA-1-host. A10 = GP27, A12 = GP28, A14 = GP21, A15 = GP23, /ROMSEL = GP29
+  (A11, A13 and A20-A22 stay on GP22, GP24 and GP26).
+- The Pico makes the cart's SYSTEM CLK (21.5 MHz, GP25 to pin 1): the 1C0N board no longer needs an oscillator
+  module. The Pico runs at 129 MHz.
+
 ## 1.4.2
 - Documentation only: shorter README (how to use it), with an annotated echo example. The firmware is the same as 1.4.1.
 - Fixed in the README: the pin map shows GP26 (A20-A22) and GP27 (/ROMSEL), in use since 1.4.0.

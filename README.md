@@ -1,4 +1,4 @@
-# GSU-host v1.4.2
+# GSU-host v1.5.0
 
 Pico (RP2040) firmware that drives a real Super FX cartridge as a
 stand-alone processor. The Pico plays the S-CPU: it loads a program into the
@@ -32,7 +32,7 @@ The firmware detects the MC1 from VCR=01. Programs for it must follow these rule
 - Code that the host writes into the cache only works inside the 16-byte block
   that ran last. The loader takes care of this: programs run from cart RAM.
 
-The 1C0N board also needs an external clock, see "Wiring". The GSU-1 has none of
+The 1C0N board also needs the clock on pin 1, see "Wiring". The GSU-1 has none of
 these limits.
 
 ## Wiring (5 V cart <-> 3.3 V Pico: level shifters required)
@@ -41,7 +41,7 @@ these limits.
 
 | Cart | PCB | Chip | External clock | A23 (pin 48) | /ROMSEL (pin 49) |
 |------|-----|------|----------------|--------------|------------------|
-| Star Fox (JP) | 1C0N | MARIO chip 1 (MC1, VCR=01) | needed (on SYSTEM CLK, pin 1) | not connected | connected |
+| Star Fox (JP) | 1C0N | MARIO chip 1 (MC1, VCR=01) | needed (on SYSTEM CLK, pin 1; the Pico makes it) | not connected | connected |
 | Wild Trax (JP) | 1CA6B-01 | GSU-1A (VCR=04) | not needed | not connected | not connected |
 | Yoshi's Island (JP) | 1CB5B-01 | GSU-2 (VCR=04) | not needed | connected | not connected |
 
@@ -53,15 +53,15 @@ The GSU-1A is called GSU-1 elsewhere in this README. One wiring serves all three
 
 | Front | Signal | Connection | | Back | Signal | Connection |
 |---|---|---|---|---|---|---|
-| 01 | SYSTEM CLK | open (1C0N: 21.477 MHz clock) | | 32 | /WRAMSEL | open |
+| 01 | SYSTEM CLK | **GP25** | | 32 | /WRAMSEL | open |
 | 02 | EXPAND | open | | 33 | REFRESH | open |
 | 03 | PA6 | open | | 34 | PA7 | open |
 | 04 | /PRD | open | | 35 | /PWR | open |
 | 05 | GND | GND | | 36 | GND | GND |
-| 06 | A11 | **GP22** | | 37 | A12 | **GP23** |
-| 07 | A10 | **GP21** | | 38 | A13 | **GP24** |
-| 08 | A9 | **GP9** | | 39 | A14 | **GP25** |
-| 09 | A8 | **GP8** | | 40 | A15 | **GP28** |
+| 06 | A11 | **GP22** | | 37 | A12 | **GP28** |
+| 07 | A10 | **GP27** | | 38 | A13 | **GP24** |
+| 08 | A9 | **GP9** | | 39 | A14 | **GP21** |
+| 09 | A8 | **GP8** | | 40 | A15 | **GP23** |
 | 10 | A7 | **GP7** | | 41 | A16 | Low (GND) |
 | 11 | A6 | **GP6** | | 42 | A17 | Low (GND) |
 | 12 | A5 | **GP5** | | 43 | A18 | Low (GND) |
@@ -70,7 +70,7 @@ The GSU-1A is called GSU-1 elsewhere in this README. One wiring serves all three
 | 15 | A2 | **GP2** | | 46 | A21 | **GP26** |
 | 16 | A1 | **GP1** | | 47 | A22 | **GP26** |
 | 17 | A0 | **GP0** | | 48 | A23 | Low (GND) |
-| 18 | /IRQ | open | | 49 | /ROMSEL | **GP27** |
+| 18 | /IRQ | open | | 49 | /ROMSEL | **GP29** |
 | 19 | D0 | **GP10** | | 50 | D4 | **GP14** |
 | 20 | D1 | **GP11** | | 51 | D5 | **GP15** |
 | 21 | D2 | **GP12** | | 52 | D6 | **GP16** |
@@ -88,11 +88,14 @@ The GSU-1A is called GSU-1 elsewhere in this README. One wiring serves all three
 Notes:
 
 - GND (05, 36) is shared with the Pico. +5 V (27, 58) is the cart's supply.
-- 1C0N only: pin 01 needs a 21.477 MHz oscillator module (5 V). The other boards have the oscillator on the
-  cart. The Pico makes no clock.
+- Pin 01 (SYSTEM CLK) comes from the Pico: 129 MHz / 6 = 21.5 MHz on GP25. Use a fast level shifter for it
+  (a 74AHCT-class buffer, not an auto-direction one). If an oscillator module is connected to pin 01, remove it.
+  Only the 1C0N board uses this clock; the others have the oscillator on the cart and pin 01 is not connected.
 - GP26 drives three pins, A20, A21 and A22, joined.
-- GP26, GP27 and GP28 are only used by the monitor's bank $70 dump (see "Monitor"). Without it they can be
-  wired to fixed levels instead: A20-A22 and A15 Low, /ROMSEL High.
+- GP23, GP26 and GP29 are only used by the monitor's bank $70 dump (see "Monitor"). Without it A15 and A20-A22
+  can be wired Low and /ROMSEL High instead.
+- **Changed in 1.5.0** (GP25, GP27 and GP28 are now as in SA-1-host): A10, A12, A14, A15 and /ROMSEL moved, and
+  pin 01 is new. Firmware and wiring must match: do not run 1.5.0 on the old wiring or the other way round.
 
 ## Loading and running
 
@@ -206,10 +209,10 @@ How `d` reads the cart RAM (only while the GSU is stopped, with SCMR.RAN=0):
 - **The $6000 window** (`b 0`): $6000-$7FFF in bank $00 (A13=A14=1) shows the
   first 8 KB. It works on the GSU-1 and GSU-2; the MC1 shows no RAM there.
 - **Bank $70** (`b 1`, the default on the MC1): A20-A22 High (GP26), /ROMSEL Low
-  (GP27), A15 from GP28, so offsets 0000-FFFF (64 KB) are reachable; a smaller RAM
+  (GP29), A15 from GP23, so offsets 0000-FFFF (64 KB) are reachable; a smaller RAM
   is mirrored. The three pins are switched only while `d` reads. Confirmed on the
   MC1 and the GSU-1. On a board without these wires the dump does not show the RAM
-  (without GP28 only the lower 32 KB are distinct).
+  (without GP23 only the lower 32 KB are distinct).
 
 ## Sources
 
